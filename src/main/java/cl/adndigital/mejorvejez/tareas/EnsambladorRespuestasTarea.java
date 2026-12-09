@@ -80,8 +80,10 @@ public class EnsambladorRespuestasTarea {
         Map<Long, String> nombresAdulto = nombresAdultoPorId(
                 tareas.stream().map(TareaCuidado::getIdAdultoMayor).distinct().toList());
         Map<Long, AsignacionTarea> asignacionesActivas = asignacionActivaPorTarea(idsTarea);
-        Map<Long, List<DetalleCompraMedicamento>> comprasPorTarea = comprasPorTarea(idsTarea);
-        Map<Long, DetalleCitaMedica> citasPorTarea = citasPorTarea(idsTarea);
+        Map<Long, List<DetalleCompraMedicamento>> comprasPorTarea = comprasPorTarea(
+                idsDelTipo(tareas, CodigosTareas.TIPO_TAREA_COMPRA_RETIRO_MEDICAMENTOS));
+        Map<Long, DetalleCitaMedica> citasPorTarea = citasPorTarea(
+                idsDelTipo(tareas, CodigosTareas.TIPO_TAREA_CITAS_CONTROLES_MEDICOS));
 
         Set<Long> idsUsuario = new HashSet<>();
         asignacionesActivas.values().forEach(asignacion -> idsUsuario.add(asignacion.getIdUsuarioAsignado()));
@@ -222,13 +224,34 @@ public class EnsambladorRespuestasTarea {
                 .collect(Collectors.toMap(AsignacionTarea::getIdTarea, Function.identity()));
     }
 
+    /**
+     * Ids de las tareas del tipo indicado: las líneas de compra solo existen
+     * en tareas {@code COMPRA_RETIRO_MEDICAMENTOS} y la cita solo en tareas
+     * {@code CITAS_CONTROLES_MEDICOS} (las crea {@code
+     * ServicioTareasManuales} según el tipo), así que no se consulta su
+     * tabla para las demás. Ahorra dos viajes a la base al ensamblar tareas
+     * de medicamentos (~230 ms cada uno en producción).
+     */
+    private static List<Long> idsDelTipo(List<TareaCuidado> tareas, String tipoTarea) {
+        return tareas.stream()
+                .filter(tarea -> tipoTarea.equals(tarea.getTipoTarea()))
+                .map(TareaCuidado::getIdTarea)
+                .toList();
+    }
+
     private Map<Long, List<DetalleCompraMedicamento>> comprasPorTarea(Collection<Long> idsTarea) {
+        if (idsTarea.isEmpty()) {
+            return Map.of();
+        }
         return repositorioDetalleCompra.findByIdTareaInOrderByIdDetalleCompra(idsTarea).stream()
                 .collect(Collectors.groupingBy(DetalleCompraMedicamento::getIdTarea, LinkedHashMap::new,
                         Collectors.toList()));
     }
 
     private Map<Long, DetalleCitaMedica> citasPorTarea(Collection<Long> idsTarea) {
+        if (idsTarea.isEmpty()) {
+            return Map.of();
+        }
         return repositorioDetalleCita.findAllById(idsTarea).stream()
                 .collect(Collectors.toMap(DetalleCitaMedica::getIdTarea, Function.identity()));
     }
