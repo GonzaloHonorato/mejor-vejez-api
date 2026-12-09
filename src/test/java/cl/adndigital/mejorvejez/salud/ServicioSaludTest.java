@@ -5,9 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
+import java.sql.SQLException;
 
 import javax.sql.DataSource;
 
@@ -16,18 +14,39 @@ import org.junit.jupiter.api.Test;
 class ServicioSaludTest {
 
     @Test
-    void fechaHoraSaleDelRelojInyectado() throws Exception {
-        Instant instanteFijo = Instant.parse("2026-01-15T12:00:00Z");
+    void baseDisponibleDaEstadoDisponible() throws Exception {
         DataSource dataSource = mock(DataSource.class);
         Connection conexion = mock(Connection.class);
         when(dataSource.getConnection()).thenReturn(conexion);
         when(conexion.isValid(2)).thenReturn(true);
-        ServicioSalud servicio = new ServicioSalud(dataSource, "mejor-vejez-api", "test",
-                Clock.fixed(instanteFijo, ZoneOffset.UTC));
 
-        RespuestaSalud respuesta = servicio.verificar();
+        RespuestaSalud respuesta = new ServicioSalud(dataSource).verificar();
 
-        assertThat(respuesta.fechaHora()).isEqualTo(instanteFijo);
         assertThat(respuesta.estado()).isEqualTo("DISPONIBLE");
+        assertThat(respuesta.baseDatos().estado()).isEqualTo("DISPONIBLE");
+    }
+
+    @Test
+    void conexionInvalidaDaEstadoDegradado() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection conexion = mock(Connection.class);
+        when(dataSource.getConnection()).thenReturn(conexion);
+        when(conexion.isValid(2)).thenReturn(false);
+
+        RespuestaSalud respuesta = new ServicioSalud(dataSource).verificar();
+
+        assertThat(respuesta.estado()).isEqualTo("DEGRADADO");
+        assertThat(respuesta.baseDatos().estado()).isEqualTo("NO_DISPONIBLE");
+    }
+
+    @Test
+    void baseCaidaDaEstadoDegradadoSinPropagarElError() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        when(dataSource.getConnection()).thenThrow(new SQLException("ORA-12541: sin listener en 10.0.0.5"));
+
+        RespuestaSalud respuesta = new ServicioSalud(dataSource).verificar();
+
+        assertThat(respuesta.estado()).isEqualTo("DEGRADADO");
+        assertThat(respuesta.baseDatos().estado()).isEqualTo("NO_DISPONIBLE");
     }
 }
