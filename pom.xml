@@ -164,6 +164,14 @@
 			<artifactId>testcontainers-oracle-free</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<!-- Cuenta las sentencias JDBC por operación (ConteoViajesBdTest): envuelve el DataSource
+		     de prueba en un proxy; solo en pruebas, nunca en la aplicación. -->
+		<dependency>
+			<groupId>net.ttddyy</groupId>
+			<artifactId>datasource-proxy</artifactId>
+			<version>1.11.0</version>
+			<scope>test</scope>
+		</dependency>
 		<!-- Simula Alertas/Reportes al probar ClienteServicios (Fase 9); Spring Boot no gestiona esta
 		     versión: se fija explícitamente (okhttp 5.x estable), igual que en los repos nuevos. -->
 		<dependency>
