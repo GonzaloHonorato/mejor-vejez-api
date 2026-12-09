@@ -5,8 +5,6 @@ import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -109,15 +107,16 @@ public class ServicioEstadoTareas {
     public RespuestaTarea cambiarEstado(long idGrupo, long idTarea, SolicitudCambiarEstadoTarea solicitud) {
         ContextoGrupo contexto = servicioAutorizacion.exigirMiembro(idGrupo);
         TareaCuidado tarea = bloquearTareaDelGrupo(idGrupo, idTarea);
-        servicioCatalogos.validarEstado(solicitud.idEstado(), TABLA_ESTADO_TAREA, CAMPO_ESTADO);
-
-        Map<Long, RespuestaEstado> estadosTarea = servicioCatalogos.listarEstados(TABLA_ESTADO_TAREA, CAMPO_ESTADO)
-                .stream().collect(Collectors.toMap(RespuestaEstado::idEstado, Function.identity()));
-        RespuestaEstado estadoActual = estadosTarea.get(tarea.getIdEstado());
-        RespuestaEstado estadoNuevo = estadosTarea.get(solicitud.idEstado());
+        // Anexo 3: el estado debe existir, ser del dominio y estar ACTIVO. Un
+        // id de otro dominio y uno desactivado dan el mismo 422 en el mismo
+        // punto, así que basta una sola verificación, desde la caché de
+        // catálogos (sin consultar la base: cada viaje cuesta ~230 ms en
+        // producción).
+        RespuestaEstado estadoActual = servicioCatalogos
+                .estadoActivo(TABLA_ESTADO_TAREA, CAMPO_ESTADO, tarea.getIdEstado()).orElse(null);
+        RespuestaEstado estadoNuevo = servicioCatalogos
+                .estadoActivo(TABLA_ESTADO_TAREA, CAMPO_ESTADO, solicitud.idEstado()).orElse(null);
         if (estadoActual == null || estadoNuevo == null) {
-            // Anexo 3: el estado debe existir, ser del dominio y estar ACTIVO
-            // (listarEstados solo trae los activos).
             throw new ExcepcionReglaNegocio(MENSAJE_ESTADO_NO_VALIDO);
         }
         String codigoNuevo = estadoNuevo.codigo();
