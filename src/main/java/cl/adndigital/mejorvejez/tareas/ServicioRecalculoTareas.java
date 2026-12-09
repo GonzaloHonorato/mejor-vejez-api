@@ -5,6 +5,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,8 +56,9 @@ import cl.adndigital.mejorvejez.planificacion.RepositorioPlanMedicamentos;
  * el título y la descripción vigentes del detalle. El responsable no cambia
  * (HU-06).</li>
  * <li><b>Generar:</b> los turnos libres de {@code [ahora, fin de ventana)}
- * con {@link CreadorTareas#reservarSiLibre} y {@link
- * CreadorTareas#crearTarea}, que participan en esta transacción. Nunca
+ * con {@link CreadorTareas#crearEnLote} (misma regla que {@link
+ * CreadorTareas#reservarSiLibre} + {@link CreadorTareas#crearTarea}, en
+ * lotes JDBC), que participa en esta transacción. Nunca
  * {@link CreadorTareas#crearDesdeOcurrencia}: es {@code REQUIRES_NEW} y
  * bloquea el plan, que esta transacción ya tiene bloqueado.</li>
  * </ul>
@@ -79,7 +81,7 @@ public class ServicioRecalculoTareas {
     private final RepositorioOcurrenciaPlanificada repositorioOcurrencias;
     private final RepositorioTareaCuidado repositorioTareas;
     private final RepositorioAsignacionTarea repositorioAsignaciones;
-    private final RepositorioHistorialEstadoTarea repositorioHistorial;
+    private final InsercionHistorialEnLote insercionHistorial;
     private final VerificadorVigencia verificador;
     private final CreadorTareas creadorTareas;
     private final PlanificadorOcurrencias planificador;
@@ -92,7 +94,7 @@ public class ServicioRecalculoTareas {
     public ServicioRecalculoTareas(RepositorioPlanMedicamentos repositorioPlanes,
             RepositorioDetallePlan repositorioDetalles, RepositorioAdultoMayor repositorioAdultos,
             RepositorioOcurrenciaPlanificada repositorioOcurrencias, RepositorioTareaCuidado repositorioTareas,
-            RepositorioAsignacionTarea repositorioAsignaciones, RepositorioHistorialEstadoTarea repositorioHistorial,
+            RepositorioAsignacionTarea repositorioAsignaciones, InsercionHistorialEnLote insercionHistorial,
             VerificadorVigencia verificador, CreadorTareas creadorTareas, PlanificadorOcurrencias planificador,
             CatalogoDiasSemana catalogoDias, ServicioCatalogos servicioCatalogos,
             ServicioAuditoria servicioAuditoria, Clock reloj,
@@ -103,7 +105,7 @@ public class ServicioRecalculoTareas {
         this.repositorioOcurrencias = repositorioOcurrencias;
         this.repositorioTareas = repositorioTareas;
         this.repositorioAsignaciones = repositorioAsignaciones;
-        this.repositorioHistorial = repositorioHistorial;
+        this.insercionHistorial = insercionHistorial;
         this.verificador = verificador;
         this.creadorTareas = creadorTareas;
         this.planificador = planificador;
@@ -128,7 +130,12 @@ public class ServicioRecalculoTareas {
         PlanMedicamentos plan = repositorioPlanes.bloquearPorId(e.idPlan()).orElseThrow();
         List<DetallePlan> detalles = e.idsDetalle().isEmpty()
                 ? repositorioDetalles.findByIdPlanOrderByIdDetallePlan(e.idPlan())
-                : repositorioDetalles.findAllById(e.idsDetalle()).stream()
+                // findById y no findAllById: el llamador ya cargó el detalle en
+                // esta transacción, y findById lo toma del contexto de
+                // persistencia sin volver a consultar la base.
+                : e.idsDetalle().stream().distinct()
+                        .map(repositorioDetalles::findById)
+                        .flatMap(Optional::stream)
                         .filter(d -> d.getIdPlan().longValue() == e.idPlan())
                         .sorted(Comparator.comparing(DetallePlan::getIdDetallePlan))
                         .toList();
@@ -204,6 +211,7 @@ public class ServicioRecalculoTareas {
         String titulo = null;
         String descripcion = null;
         long idPendiente = estadoTarea(CodigosTareas.ESTADO_TAREA_PENDIENTE);
+        List<TareaCuidado> porCancelar = new ArrayList<>();
         for (OcurrenciaPlanificada ocurrencia : futuras) {
             boolean corresponde = programacion
                     .map(p -> planificador.esperado(p, ocurrencia.getFechaHorario()))
@@ -224,7 +232,7 @@ public class ServicioRecalculoTareas {
                 continue;
             }
             if (!corresponde) {
-                cancelarTarea(plan, detalle, tarea, ahora, idUsuarioActor, accesoAdministrador);
+                porCancelar.add(tarea);
                 continue;
             }
             if (titulo == null) {
@@ -237,47 +245,70 @@ public class ServicioRecalculoTareas {
                 repositorioTareas.save(tarea);
             }
         }
+        cancelarTareas(plan, detalle, porCancelar, ahora, idUsuarioActor, accesoAdministrador);
     }
 
     /**
      * PENDIENTE → CANCELADA con el motivo de la regla 8, asignación activa
      * CANCELADA (con fecha de término), historial con el actor y auditoría
-     * {@code CANCELAR_TAREA_POR_CAMBIO_PLAN} (solo ids y códigos).
+     * {@code CANCELAR_TAREA_POR_CAMBIO_PLAN} (solo ids y códigos), para cada
+     * tarea indicada. Por lotes, no por tarea (en producción cada viaje a la
+     * base cuesta ~230 ms): las asignaciones activas de todas se leen en una
+     * consulta, el historial y la auditoría se insertan en un lote JDBC cada
+     * uno, y las actualizaciones de tareas y asignaciones las agrupa Hibernate
+     * al hacer flush ({@code hibernate.jdbc.batch_size}).
      */
-    private void cancelarTarea(PlanMedicamentos plan, DetallePlan detalle, TareaCuidado tarea, OffsetDateTime ahora,
-            long idUsuarioActor, boolean accesoAdministrador) {
-        long idPendiente = tarea.getIdEstado();
+    private void cancelarTareas(PlanMedicamentos plan, DetallePlan detalle, List<TareaCuidado> tareas,
+            OffsetDateTime ahora, long idUsuarioActor, boolean accesoAdministrador) {
+        if (tareas.isEmpty()) {
+            return;
+        }
         long idCancelada = estadoTarea(CodigosTareas.ESTADO_TAREA_CANCELADA);
-        tarea.cancelar(idCancelada, MOTIVO_CANCELACION, ahora);
-        repositorioTareas.save(tarea);
+        List<HistorialEstadoTarea> historial = new ArrayList<>();
+        List<EventoARegistrar> eventos = new ArrayList<>();
+        for (TareaCuidado tarea : tareas) {
+            long idPendiente = tarea.getIdEstado();
+            tarea.cancelar(idCancelada, MOTIVO_CANCELACION, ahora);
+            repositorioTareas.save(tarea);
+            historial.add(new HistorialEstadoTarea(tarea.getIdTarea(), idPendiente, idCancelada, idUsuarioActor,
+                    MOTIVO_CANCELACION, ahora));
 
-        repositorioAsignaciones.findByIdTareaAndIdEstado(tarea.getIdTarea(),
-                estadoAsignacion(CodigosTareas.ESTADO_ASIGNACION_ACTIVO)).ifPresent(asignacion -> {
-                    asignacion.terminar(estadoAsignacion(CodigosTareas.ESTADO_ASIGNACION_CANCELADA), ahora);
+            Map<String, Object> detalles = new LinkedHashMap<>();
+            detalles.put("idPlan", plan.getIdPlan());
+            detalles.put("idDetallePlan", detalle.getIdDetallePlan());
+            detalles.put("idEstadoAnterior", idPendiente);
+            detalles.put("idEstadoNuevo", idCancelada);
+            eventos.add(new EventoARegistrar(CodigosTareas.MODULO, CodigosTareas.TIPO_ENTIDAD_TAREA,
+                    String.valueOf(tarea.getIdTarea()), plan.getIdGrupo(), idUsuarioActor,
+                    AccionesTareas.CANCELAR_TAREA_POR_CAMBIO_PLAN, ResultadoAuditoria.EXITO,
+                    DetallesAuditoria.conTrazabilidad(accesoAdministrador, detalles)));
+        }
+
+        long idAsignacionCancelada = estadoAsignacion(CodigosTareas.ESTADO_ASIGNACION_CANCELADA);
+        repositorioAsignaciones.findByIdTareaInAndIdEstado(
+                tareas.stream().map(TareaCuidado::getIdTarea).toList(),
+                estadoAsignacion(CodigosTareas.ESTADO_ASIGNACION_ACTIVO)).forEach(asignacion -> {
+                    asignacion.terminar(idAsignacionCancelada, ahora);
                     repositorioAsignaciones.save(asignacion);
                 });
 
-        repositorioHistorial.save(new HistorialEstadoTarea(tarea.getIdTarea(), idPendiente, idCancelada,
-                idUsuarioActor, MOTIVO_CANCELACION, ahora));
-
-        Map<String, Object> detalles = new LinkedHashMap<>();
-        detalles.put("idPlan", plan.getIdPlan());
-        detalles.put("idDetallePlan", detalle.getIdDetallePlan());
-        detalles.put("idEstadoAnterior", idPendiente);
-        detalles.put("idEstadoNuevo", idCancelada);
-        servicioAuditoria.registrar(new EventoARegistrar(CodigosTareas.MODULO, CodigosTareas.TIPO_ENTIDAD_TAREA,
-                String.valueOf(tarea.getIdTarea()), plan.getIdGrupo(), idUsuarioActor,
-                AccionesTareas.CANCELAR_TAREA_POR_CAMBIO_PLAN, ResultadoAuditoria.EXITO,
-                DetallesAuditoria.conTrazabilidad(accesoAdministrador, detalles)));
+        insercionHistorial.insertar(historial);
+        servicioAuditoria.registrarEnLote(eventos);
     }
 
     /** Generar de la regla 8: los turnos libres de {@code [ahora, finVentana)}. */
     private void generar(PlanMedicamentos plan, DetallePlan detalle, Programacion programacion,
             OffsetDateTime ahora, OffsetDateTime finVentana) {
-        for (OffsetDateTime horario : planificador.horarios(programacion, ahora, finVentana)) {
-            creadorTareas.reservarSiLibre(detalle, plan, horario, ahora)
-                    .ifPresent(ocurrencia -> creadorTareas.crearTarea(detalle, plan, ocurrencia, ahora));
+        List<OffsetDateTime> horarios = planificador.horarios(programacion, ahora, finVentana);
+        if (horarios.isEmpty()) {
+            return;
         }
+        // Una consulta para la ocupación de toda la ventana del detalle (antes
+        // eran dos por turno) y las tareas nuevas en lotes JDBC (antes tres
+        // INSERT por tarea): en producción cada viaje cuesta ~230 ms.
+        OcupacionTurnos ocupacion = creadorTareas.cargarOcupacion(List.of(detalle.getIdDetallePlan()), ahora,
+                finVentana);
+        creadorTareas.crearEnLote(detalle, plan, horarios, ahora, ocupacion);
     }
 
     /** 00:00 (America/Santiago) del día {@code hoy + dias-ventana}: el mismo fin que la corrida diaria (regla 1). */

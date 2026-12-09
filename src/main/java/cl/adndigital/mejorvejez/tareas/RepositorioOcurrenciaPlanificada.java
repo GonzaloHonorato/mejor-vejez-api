@@ -1,6 +1,7 @@
 package cl.adndigital.mejorvejez.tareas;
 
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -9,29 +10,21 @@ import org.springframework.data.repository.query.Param;
 
 public interface RepositorioOcurrenciaPlanificada extends JpaRepository<OcurrenciaPlanificada, Long> {
 
-    /** Cuántas ocurrencias tiene ya ese detalle para ese instante exacto (cualquier estado o revisión). */
-    long countByIdDetallePlanAndFechaHorario(long idDetallePlan, OffsetDateTime fechaHorario);
-
     /**
-     * Si el turno (detalle + instante) está ocupado, según la regla 4 de la
-     * Fase 4: tiene una ocurrencia en un estado "abierto" ({@code
-     * idsEstadoAbiertos}, normalmente {@code PLANIFICADA} y {@code ERROR}),
-     * o tiene una ocurrencia {@code idEstadoTareaCreada} cuya tarea no está
-     * en {@code idEstadoTareaCancelada}. Una sola consulta: no trae filas al
-     * llamador para decidir en Java, para que la decisión quede dentro de la
-     * transacción que bloquea el plan.
+     * Todas las ocurrencias (cualquier estado o revisión) de los detalles
+     * indicados con horario en {@code [desde, hasta)}, como filas {@code
+     * [idDetallePlan, fechaHorario, idEstado de la ocurrencia, idEstado de su
+     * tarea (o null)]}: con ellas {@link CreadorTareas#cargarOcupacion} decide
+     * en memoria, para todos los turnos de la ventana, lo que antes eran dos
+     * consultas por turno (cuántas ocurrencias tiene y si está ocupado según
+     * la regla 4). Debe llamarse con el plan bloqueado (regla 6), para que la
+     * decisión quede dentro de la transacción que lo bloquea.
      */
-    @Query("SELECT CASE WHEN COUNT(o) > 0 THEN true ELSE false END FROM OcurrenciaPlanificada o "
-            + "WHERE o.idDetallePlan = :idDetalle AND o.fechaHorario = :horario AND ("
-            + "    o.idEstado IN :idsEstadoAbiertos "
-            + "    OR (o.idEstado = :idEstadoTareaCreada AND EXISTS ("
-            + "        SELECT 1 FROM TareaCuidado t "
-            + "        WHERE t.idTarea = o.idTarea AND t.idEstado <> :idEstadoTareaCancelada))"
-            + ")")
-    boolean turnoOcupado(@Param("idDetalle") long idDetalle, @Param("horario") OffsetDateTime horario,
-            @Param("idsEstadoAbiertos") List<Long> idsEstadoAbiertos,
-            @Param("idEstadoTareaCreada") long idEstadoTareaCreada,
-            @Param("idEstadoTareaCancelada") long idEstadoTareaCancelada);
+    @Query("SELECT o.idDetallePlan, o.fechaHorario, o.idEstado, t.idEstado FROM OcurrenciaPlanificada o "
+            + "LEFT JOIN TareaCuidado t ON t.idTarea = o.idTarea "
+            + "WHERE o.idDetallePlan IN :idsDetalle AND o.fechaHorario >= :desde AND o.fechaHorario < :hasta")
+    List<Object[]> turnosDeLaVentana(@Param("idsDetalle") Collection<Long> idsDetalle,
+            @Param("desde") OffsetDateTime desde, @Param("hasta") OffsetDateTime hasta);
 
     /** Ocurrencias del detalle posteriores al instante indicado, por horario ascendente (p. ej. para regenerar). */
     List<OcurrenciaPlanificada> findByIdDetallePlanAndFechaHorarioAfterOrderByFechaHorario(long idDetallePlan,

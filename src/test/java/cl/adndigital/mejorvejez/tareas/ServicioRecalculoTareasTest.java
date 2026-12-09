@@ -64,8 +64,9 @@ import tools.jackson.databind.json.JsonMapper;
  * actor del historial). Cada prueba crea su propio grupo, adulto, plan y
  * detalle, y solo afirma sobre sus propios ids.
  *
- * <p>{@link RepositorioHistorialEstadoTarea} es un spy: delega en el bean
- * real salvo en {@link #fallaDelRecalculoRevierteElCambioQueLoOrigino}.
+ * <p>{@link InsercionHistorialEnLote} (por donde el recálculo escribe el
+ * historial) es un spy: delega en el bean real salvo en {@link
+ * #fallaDelRecalculoRevierteElCambioQueLoOrigino}.
  */
 @SpringBootTest
 @Import(ConfiguracionTestcontainers.class)
@@ -104,7 +105,7 @@ class ServicioRecalculoTareasTest {
     private ServicioGeneracionTareas servicioGeneracion;
 
     @MockitoSpyBean
-    private RepositorioHistorialEstadoTarea repositorioHistorial;
+    private InsercionHistorialEnLote insercionHistorial;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -587,7 +588,7 @@ class ServicioRecalculoTareasTest {
         Datos datos = new Datos(c);
         long idDetalle = crear(c, datos);
         List<Long> ids = idsTareas(idDetalle);
-        doThrow(new IllegalStateException("falla simulada del historial")).when(repositorioHistorial).save(any());
+        doThrow(new IllegalStateException("falla simulada del historial")).when(insercionHistorial).insertar(any());
 
         datos.horario = HORARIO_09;
         assertThatThrownBy(() -> actualizar(c, idDetalle, datos)).isInstanceOf(IllegalStateException.class);

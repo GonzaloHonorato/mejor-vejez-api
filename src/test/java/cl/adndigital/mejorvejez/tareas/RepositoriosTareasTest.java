@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -38,13 +39,13 @@ class RepositoriosTareasTest {
     private RepositorioTareaCuidado repositorioTareaCuidado;
 
     @Autowired
-    private RepositorioOcurrenciaPlanificada repositorioOcurrenciaPlanificada;
-
-    @Autowired
     private RepositorioAsignacionTarea repositorioAsignacionTarea;
 
     @Autowired
     private RepositorioHistorialEstadoTarea repositorioHistorialEstadoTarea;
+
+    @Autowired
+    private CreadorTareas creadorTareas;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -166,20 +167,13 @@ class RepositoriosTareasTest {
     }
 
     @Test
-    void turnoOcupadoSegunLaRegla() {
+    void ocupacionDeTurnosSegunLaRegla() {
         long idCreador = fixturaGrupos.crearUsuario(FixturaGrupos.uidUnico(), false);
         long idGrupo = fixturaGrupos.crearGrupo(idCreador);
         long idAdulto = fixturaModelo.crearAdulto(idGrupo, idCreador);
         long idPlan = fixturaPlanes.crearPlan(idGrupo, idAdulto, idCreador, "ACTIVO");
         long idMedicamento = fixturaPlanes.crearMedicamento("Clonazepam");
         long idDetalle = fixturaPlanes.crearDetalle(idPlan, idMedicamento, "ACTIVO");
-
-        long idEstadoPlanificada = fixturaModelo.idEstado("OCURRENCIA_PLANIFICADA", "ESTADO", "PLANIFICADA");
-        long idEstadoError = fixturaModelo.idEstado("OCURRENCIA_PLANIFICADA", "ESTADO", "ERROR");
-        long idEstadoTareaCreadaOcurrencia = fixturaModelo.idEstado("OCURRENCIA_PLANIFICADA", "ESTADO",
-                "TAREA_CREADA");
-        long idEstadoTareaCancelada = fixturaModelo.idEstado("TAREA_CUIDADO", "ESTADO", "CANCELADA");
-        List<Long> idsEstadoAbiertos = List.of(idEstadoPlanificada, idEstadoError);
 
         OffsetDateTime horarioPlanificada = OffsetDateTime.now().plusDays(1).withNano(0);
         OffsetDateTime horarioTareaPendiente = horarioPlanificada.plusHours(1);
@@ -206,14 +200,23 @@ class RepositoriosTareasTest {
         fixturaTareas.crearOcurrencia(idDetalle, idAdulto, idGrupo, horarioCancelada, FixturaTareas.claveUnica(),
                 "CANCELADA", null);
 
-        assertThat(repositorioOcurrenciaPlanificada.turnoOcupado(idDetalle, horarioPlanificada, idsEstadoAbiertos,
-                idEstadoTareaCreadaOcurrencia, idEstadoTareaCancelada)).isTrue();
-        assertThat(repositorioOcurrenciaPlanificada.turnoOcupado(idDetalle, horarioTareaPendiente, idsEstadoAbiertos,
-                idEstadoTareaCreadaOcurrencia, idEstadoTareaCancelada)).isTrue();
-        assertThat(repositorioOcurrenciaPlanificada.turnoOcupado(idDetalle, horarioTareaCancelada, idsEstadoAbiertos,
-                idEstadoTareaCreadaOcurrencia, idEstadoTareaCancelada)).isFalse();
-        assertThat(repositorioOcurrenciaPlanificada.turnoOcupado(idDetalle, horarioCancelada, idsEstadoAbiertos,
-                idEstadoTareaCreadaOcurrencia, idEstadoTareaCancelada)).isFalse();
+        // Una sola consulta para toda la ventana (CreadorTareas#cargarOcupacion).
+        OcupacionTurnos ocupacion = creadorTareas.cargarOcupacion(List.of(idDetalle), horarioPlanificada,
+                horarioCancelada.plusMinutes(1));
+
+        assertThat(ocupacion.ocupado(idDetalle, horarioPlanificada)).isTrue();
+        assertThat(ocupacion.ocupado(idDetalle, horarioTareaPendiente)).isTrue();
+        assertThat(ocupacion.ocupado(idDetalle, horarioTareaCancelada)).isFalse();
+        assertThat(ocupacion.ocupado(idDetalle, horarioCancelada)).isFalse();
+        // Cada turno tiene una ocurrencia (la revisión siguiente sería la 2);
+        // un turno sin ocurrencias, ninguna.
+        assertThat(ocupacion.existentes(idDetalle, horarioPlanificada)).isEqualTo(1);
+        assertThat(ocupacion.existentes(idDetalle, horarioTareaCancelada)).isEqualTo(1);
+        assertThat(ocupacion.existentes(idDetalle, horarioCancelada)).isEqualTo(1);
+        assertThat(ocupacion.existentes(idDetalle, horarioPlanificada.plusMinutes(30))).isZero();
+        // El mismo instante con otro offset es el mismo turno.
+        assertThat(ocupacion.ocupado(idDetalle,
+                horarioPlanificada.withOffsetSameInstant(ZoneOffset.UTC))).isTrue();
     }
 
     @Test

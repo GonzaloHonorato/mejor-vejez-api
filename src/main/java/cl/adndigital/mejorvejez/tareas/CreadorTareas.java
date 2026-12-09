@@ -2,6 +2,8 @@ package cl.adndigital.mejorvejez.tareas;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,6 +45,8 @@ public class CreadorTareas {
     private static final int LARGO_MAXIMO_TITULO = 200;
     private static final int LARGO_MAXIMO_DESCRIPCION = 1000;
     private static final String ACTIVO = "ACTIVO";
+    /** Ids por consulta {@code IN} (Oracle admite hasta 1000). */
+    private static final int MAXIMO_IDS_POR_CONSULTA = 500;
 
     private final RepositorioOcurrenciaPlanificada repositorioOcurrencias;
     private final RepositorioTareaCuidado repositorioTareas;
@@ -55,6 +59,7 @@ public class CreadorTareas {
     private final PlanificadorOcurrencias planificador;
     private final CatalogoDiasSemana catalogoDias;
     private final ServicioCatalogos servicioCatalogos;
+    private final InsercionTareasEnLote insercionEnLote;
     private final Clock reloj;
 
     /**
@@ -71,7 +76,7 @@ public class CreadorTareas {
             VerificadorVigencia verificador, RepositorioIntegranteGrupo repositorioIntegrantes,
             RepositorioConsultaGeneracion consultaGeneracion,
             PlanificadorOcurrencias planificador, CatalogoDiasSemana catalogoDias,
-            ServicioCatalogos servicioCatalogos, Clock reloj) {
+            ServicioCatalogos servicioCatalogos, InsercionTareasEnLote insercionEnLote, Clock reloj) {
         this.repositorioOcurrencias = repositorioOcurrencias;
         this.repositorioTareas = repositorioTareas;
         this.repositorioAsignaciones = repositorioAsignaciones;
@@ -83,7 +88,45 @@ public class CreadorTareas {
         this.planificador = planificador;
         this.catalogoDias = catalogoDias;
         this.servicioCatalogos = servicioCatalogos;
+        this.insercionEnLote = insercionEnLote;
         this.reloj = reloj;
+    }
+
+    /**
+     * Ocupación de todos los turnos de {@code [desde, hasta)} de los detalles
+     * indicados, en una sola consulta por cada 500 detalles (límite de
+     * {@code IN} de Oracle: 1000). Participa en la transacción del llamador,
+     * que debe tener bloqueado el plan de esos detalles (regla 6). Si la
+     * transacción tiene cambios pendientes sobre ocurrencias o tareas,
+     * Hibernate los escribe antes de la consulta (auto-flush), así que la
+     * foto ya los incluye.
+     */
+    OcupacionTurnos cargarOcupacion(Collection<Long> idsDetalle, OffsetDateTime desde, OffsetDateTime hasta) {
+        OcupacionTurnos ocupacion = new OcupacionTurnos();
+        if (idsDetalle.isEmpty() || !desde.isBefore(hasta)) {
+            return ocupacion;
+        }
+        long idPlanificada = estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_PLANIFICADA);
+        long idError = estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_ERROR);
+        long idTareaCreada = estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_TAREA_CREADA);
+        long idTareaCancelada = estadoTarea(CodigosTareas.ESTADO_TAREA_CANCELADA);
+        List<Long> ids = List.copyOf(idsDetalle);
+        for (int i = 0; i < ids.size(); i += MAXIMO_IDS_POR_CONSULTA) {
+            List<Long> lote = ids.subList(i, Math.min(i + MAXIMO_IDS_POR_CONSULTA, ids.size()));
+            for (Object[] fila : repositorioOcurrencias.turnosDeLaVentana(lote, desde, hasta)) {
+                long idDetalle = ((Number) fila[0]).longValue();
+                OffsetDateTime horario = (OffsetDateTime) fila[1];
+                long idEstado = ((Number) fila[2]).longValue();
+                Long idEstadoTarea = fila[3] == null ? null : ((Number) fila[3]).longValue();
+                // Regla 4: ocupa si está abierta (PLANIFICADA o ERROR), o si
+                // tiene tarea creada y esa tarea no está CANCELADA.
+                boolean ocupa = idEstado == idPlanificada || idEstado == idError
+                        || (idEstado == idTareaCreada && idEstadoTarea != null
+                                && idEstadoTarea != idTareaCancelada);
+                ocupacion.agregar(idDetalle, horario, ocupa);
+            }
+        }
+        return ocupacion;
     }
 
     /**
@@ -98,31 +141,28 @@ public class CreadorTareas {
      * reintentos legítimos. Participa en la transacción del llamador, que
      * debe tener el plan bloqueado.
      *
+     * @param ocupacion ocupación de la ventana que contiene {@code horario},
+     *                  cargada en esta misma transacción con {@link
+     *                  #cargarOcupacion}; se le anota la reserva nueva.
      * @return la ocurrencia nueva, o vacío si el turno ya pasó o estaba
      *         ocupado.
      */
     public Optional<OcurrenciaPlanificada> reservarSiLibre(DetallePlan d, PlanMedicamentos p,
-            OffsetDateTime horario, OffsetDateTime ahora) {
+            OffsetDateTime horario, OffsetDateTime ahora, OcupacionTurnos ocupacion) {
         if (horario.isBefore(ahora)) {
             return Optional.empty();
         }
         long idDetalle = d.getIdDetallePlan();
-        long existentes = repositorioOcurrencias.countByIdDetallePlanAndFechaHorario(idDetalle, horario);
-        if (existentes > 0) {
-            boolean ocupado = repositorioOcurrencias.turnoOcupado(idDetalle, horario,
-                    List.of(estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_PLANIFICADA),
-                            estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_ERROR)),
-                    estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_TAREA_CREADA),
-                    estadoTarea(CodigosTareas.ESTADO_TAREA_CANCELADA));
-            if (ocupado) {
-                return Optional.empty();
-            }
+        if (ocupacion.ocupado(idDetalle, horario)) {
+            return Optional.empty();
         }
-        int revision = Math.toIntExact(existentes + 1);
+        int revision = ocupacion.existentes(idDetalle, horario) + 1;
         OcurrenciaPlanificada ocurrencia = new OcurrenciaPlanificada(idDetalle, p.getIdAdultoMayor(),
                 p.getIdGrupo(), horario, PlanificadorOcurrencias.clave(idDetalle, horario, revision),
                 estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_PLANIFICADA), ahora);
-        return Optional.of(repositorioOcurrencias.save(ocurrencia));
+        OcurrenciaPlanificada guardada = repositorioOcurrencias.save(ocurrencia);
+        ocupacion.registrarReserva(idDetalle, horario);
+        return Optional.of(guardada);
     }
 
     /**
@@ -135,13 +175,82 @@ public class CreadorTareas {
      */
     public TareaCuidado crearTarea(DetallePlan d, PlanMedicamentos p, OcurrenciaPlanificada o,
             OffsetDateTime ahora) {
+        return crearTarea(d, p, o, ahora, responsableActivo(d, p));
+    }
+
+    /**
+     * Igual que {@link #crearTarea(DetallePlan, PlanMedicamentos,
+     * OcurrenciaPlanificada, OffsetDateTime)}, con el responsable ya
+     * resuelto por {@link #responsableActivo} (vacío: queda sin asignar).
+     * Sirve para crear varias tareas del mismo detalle en una transacción
+     * consultando la membresía del responsable una sola vez.
+     */
+    TareaCuidado crearTarea(DetallePlan d, PlanMedicamentos p, OcurrenciaPlanificada o, OffsetDateTime ahora,
+            Optional<Long> idResponsableActivo) {
         TareaCuidado tarea = repositorioTareas.save(TareaCuidado.deMedicamento(o.getClaveOcurrencia(),
                 p.getIdGrupo(), p.getIdAdultoMayor(), d.getIdDetallePlan(), titulo(d), descripcion(d),
                 o.getFechaHorario(), estadoTarea(CodigosTareas.ESTADO_TAREA_PENDIENTE), ahora));
-        asignarResponsablePredeterminado(tarea, d, p, ahora);
+        idResponsableActivo.ifPresent(idResponsable -> asignar(tarea, p, idResponsable, ahora));
         o.vincularTarea(tarea.getIdTarea(), estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_TAREA_CREADA));
         repositorioOcurrencias.save(o);
         return tarea;
+    }
+
+    /**
+     * Para el recálculo (regla 8): reserva los turnos libres de {@code
+     * horarios} y crea su tarea PENDIENTE, con la asignación al responsable
+     * predeterminado si sigue ACTIVO (regla 9) — el mismo resultado que
+     * {@link #reservarSiLibre} + {@link #crearTarea} por turno, pero en lotes
+     * JDBC ({@link InsercionTareasEnLote}): 4 viajes a la base en vez de 3
+     * por tarea. La ocurrencia nace directamente en TAREA_CREADA vinculada a
+     * su tarea (antes nacía PLANIFICADA y se actualizaba en la misma
+     * transacción: el estado confirmado es el mismo). Participa en la
+     * transacción del llamador, que debe tener el plan bloqueado.
+     *
+     * @param ocupacion ocupación de la ventana que contiene los horarios,
+     *                  cargada en esta transacción; se le anotan las reservas.
+     * @return cuántas tareas creó.
+     */
+    int crearEnLote(DetallePlan d, PlanMedicamentos p, List<OffsetDateTime> horarios, OffsetDateTime ahora,
+            OcupacionTurnos ocupacion) {
+        long idDetalle = d.getIdDetallePlan();
+        long idPendiente = estadoTarea(CodigosTareas.ESTADO_TAREA_PENDIENTE);
+        String titulo = titulo(d);
+        String descripcion = descripcion(d);
+        List<TareaCuidado> tareas = new ArrayList<>();
+        List<OcurrenciaPlanificada> ocurrencias = new ArrayList<>();
+        for (OffsetDateTime horario : horarios) {
+            if (horario.isBefore(ahora) || ocupacion.ocupado(idDetalle, horario)) {
+                continue;
+            }
+            String clave = PlanificadorOcurrencias.clave(idDetalle, horario,
+                    ocupacion.existentes(idDetalle, horario) + 1);
+            ocupacion.registrarReserva(idDetalle, horario);
+            ocurrencias.add(new OcurrenciaPlanificada(idDetalle, p.getIdAdultoMayor(), p.getIdGrupo(), horario,
+                    clave, estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_PLANIFICADA), ahora));
+            tareas.add(TareaCuidado.deMedicamento(clave, p.getIdGrupo(), p.getIdAdultoMayor(), idDetalle, titulo,
+                    descripcion, horario, idPendiente, ahora));
+        }
+        if (tareas.isEmpty()) {
+            return 0;
+        }
+        Map<String, Long> idsTarea = insercionEnLote.insertarTareas(tareas);
+        long idTareaCreada = estadoOcurrencia(CodigosTareas.ESTADO_OCURRENCIA_TAREA_CREADA);
+        ocurrencias.forEach(o -> o.vincularTarea(idsTarea.get(o.getClaveOcurrencia()), idTareaCreada));
+        insercionEnLote.insertarOcurrencias(ocurrencias);
+        Optional<Long> idResponsable = responsableActivo(d, p);
+        if (idResponsable.isPresent()) {
+            long idAsignador = p.getIdUsuarioActualizacion() != null ? p.getIdUsuarioActualizacion()
+                    : p.getIdUsuarioCreador();
+            long idAsignacionActiva = servicioCatalogos.idEstado(CodigosTareas.TABLA_ASIGNACION_TAREA,
+                    CodigosTareas.CAMPO_ESTADO, CodigosTareas.ESTADO_ASIGNACION_ACTIVO);
+            insercionEnLote.insertarAsignaciones(tareas.stream()
+                    .map(t -> new AsignacionTarea(idsTarea.get(t.getClaveOcurrencia()), p.getIdGrupo(),
+                            idResponsable.get(), idAsignador, MOTIVO_RESPONSABLE_PREDETERMINADO,
+                            idAsignacionActiva, ahora))
+                    .toList());
+        }
+        return tareas.size();
     }
 
     /**
@@ -231,19 +340,23 @@ public class CreadorTareas {
                 .orElse(false);
     }
 
-    private void asignarResponsablePredeterminado(TareaCuidado tarea, DetallePlan d, PlanMedicamentos p,
-            OffsetDateTime ahora) {
+    /**
+     * El responsable predeterminado del detalle si sigue siendo integrante
+     * ACTIVO del grupo del plan (regla 9); vacío si no tiene o ya no lo es.
+     */
+    Optional<Long> responsableActivo(DetallePlan d, PlanMedicamentos p) {
         Long idResponsable = d.getIdResponsablePredeterminado();
         if (idResponsable == null) {
-            return;
+            return Optional.empty();
         }
         long idIntegranteActivo = idActivo("INTEGRANTE_GRUPO");
         boolean esIntegranteActivo = repositorioIntegrantes.findByIdGrupoAndIdUsuario(p.getIdGrupo(), idResponsable)
                 .filter(integrante -> integrante.getIdEstado() == idIntegranteActivo)
                 .isPresent();
-        if (!esIntegranteActivo) {
-            return;
-        }
+        return esIntegranteActivo ? Optional.of(idResponsable) : Optional.empty();
+    }
+
+    private void asignar(TareaCuidado tarea, PlanMedicamentos p, long idResponsable, OffsetDateTime ahora) {
         long idAsignador = p.getIdUsuarioActualizacion() != null ? p.getIdUsuarioActualizacion()
                 : p.getIdUsuarioCreador();
         repositorioAsignaciones.save(new AsignacionTarea(tarea.getIdTarea(), p.getIdGrupo(), idResponsable,

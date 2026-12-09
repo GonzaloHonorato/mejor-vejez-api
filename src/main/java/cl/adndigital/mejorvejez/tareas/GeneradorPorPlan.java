@@ -67,15 +67,20 @@ public class GeneradorPorPlan {
         OffsetDateTime ahora = OffsetDateTime.now(reloj);
         OffsetDateTime desde = inicio.isAfter(ahora) ? inicio : ahora;
         List<String> errores = new ArrayList<>();
-        for (DetallePlan detalle : repositorioDetalles.findByIdPlanAndIdEstadoOrderByIdDetallePlan(idPlan,
-                verificador.idDetalleActivo())) {
+        List<DetallePlan> detalles = repositorioDetalles.findByIdPlanAndIdEstadoOrderByIdDetallePlan(idPlan,
+                verificador.idDetalleActivo());
+        // Una sola consulta para la ocupación de todos los turnos del plan en
+        // la ventana (antes eran dos por turno), con el plan ya bloqueado.
+        OcupacionTurnos ocupacion = creadorTareas.cargarOcupacion(
+                detalles.stream().map(DetallePlan::getIdDetallePlan).toList(), desde, fin);
+        for (DetallePlan detalle : detalles) {
             Optional<Programacion> programacion = ProgramacionDetalle.de(detalle, plan, catalogoDias);
             if (programacion.isEmpty()) {
                 errores.add("Detalle " + detalle.getIdDetallePlan() + ": sin días u horas válidos");
                 continue;
             }
             for (OffsetDateTime horario : planificador.horarios(programacion.get(), desde, fin)) {
-                creadorTareas.reservarSiLibre(detalle, plan, horario, ahora);
+                creadorTareas.reservarSiLibre(detalle, plan, horario, ahora, ocupacion);
             }
         }
         return errores;
