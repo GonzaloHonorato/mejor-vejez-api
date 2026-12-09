@@ -29,7 +29,7 @@ import cl.adndigital.mejorvejez.comun.ZonaNegocio;
  * SQL.
  *
  * <p><b>Sonar java:S2077 (revisado, falso positivo).</b> El SQL se arma en
- * tiempo de ejecución solo porque cada filtro es opcional, pero TODO el
+ * tiempo de ejecución solo porque cada filtro es opcional, pero todo el
  * texto proviene de constantes y literales de esta clase; los valores del
  * usuario viajan siempre como parámetros nombrados enlazados por JDBC, nunca
  * dentro del texto. Por eso las dos llamadas a JDBC llevan {@code NOSONAR}.

@@ -38,7 +38,7 @@ import cl.adndigital.mejorvejez.tareas.CodigosTareas;
  * <p><b>Sonar java:S2077 (revisado, falso positivo).</b> El SQL se arma en
  * tiempo de ejecución solo para agregar las condiciones opcionales ({@code
  * idAdulto}, {@code revisadasDesde}) y elegir una de las dos ordenaciones
- * fijas, pero TODO el texto proviene de literales de esta clase; los valores
+ * fijas, pero todo el texto proviene de literales de esta clase; los valores
  * viajan siempre como parámetros nombrados enlazados por JDBC. Por eso cada
  * llamada a JDBC con SQL armado lleva {@code NOSONAR}.
  */
