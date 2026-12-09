@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 import cl.adndigital.mejorvejez.catalogos.RespuestaOpcion;
 import cl.adndigital.mejorvejez.catalogos.ServicioCatalogos;
 import cl.adndigital.mejorvejez.catalogos.TipoCatalogo;
+import cl.adndigital.mejorvejez.comun.CargaUnica;
 
 /**
  * Catálogo {@code DIA_SEMANA} en memoria, para el módulo {@code
@@ -25,9 +26,9 @@ import cl.adndigital.mejorvejez.catalogos.TipoCatalogo;
  * ServicioCatalogos#listarOpciones} una sola vez, en el primer uso, y queda
  * cacheado: el catálogo lo siembra {@code V2__catalogos.sql} y no cambia en
  * caliente (misma premisa que la caché de estados de {@link
- * ServicioCatalogos}). Si dos hilos lo cargan a la vez, ambos obtienen el
- * mismo contenido y gana cualquiera de las dos asignaciones (carga
- * idempotente, sin estado parcial visible gracias a {@code volatile}).
+ * ServicioCatalogos}). Si dos hilos lo cargan a la vez, ambos terminan
+ * usando la misma instancia inmutable (carga idempotente publicada con
+ * {@link CargaUnica}).
  */
 @Component
 public class CatalogoDiasSemana {
@@ -35,7 +36,7 @@ public class CatalogoDiasSemana {
     private final ServicioCatalogos servicioCatalogos;
     private final CalculadoraTermino calculadoraTermino;
 
-    private volatile Map<Long, RespuestaOpcion> diasPorId;
+    private final CargaUnica<Map<Long, RespuestaOpcion>> diasPorId = new CargaUnica<>(this::cargarDias);
 
     CatalogoDiasSemana(ServicioCatalogos servicioCatalogos, CalculadoraTermino calculadoraTermino) {
         this.servicioCatalogos = servicioCatalogos;
@@ -77,12 +78,11 @@ public class CatalogoDiasSemana {
     }
 
     private Map<Long, RespuestaOpcion> dias() {
-        Map<Long, RespuestaOpcion> cargados = diasPorId;
-        if (cargados == null) {
-            cargados = servicioCatalogos.listarOpciones(TipoCatalogo.DIA_SEMANA).stream()
-                    .collect(Collectors.toUnmodifiableMap(RespuestaOpcion::idOpcion, Function.identity()));
-            diasPorId = cargados;
-        }
-        return cargados;
+        return diasPorId.obtener();
+    }
+
+    private Map<Long, RespuestaOpcion> cargarDias() {
+        return servicioCatalogos.listarOpciones(TipoCatalogo.DIA_SEMANA).stream()
+                .collect(Collectors.toUnmodifiableMap(RespuestaOpcion::idOpcion, Function.identity()));
     }
 }

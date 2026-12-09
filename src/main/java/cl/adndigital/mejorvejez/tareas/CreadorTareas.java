@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import cl.adndigital.mejorvejez.catalogos.RespuestaOpcion;
 import cl.adndigital.mejorvejez.catalogos.ServicioCatalogos;
 import cl.adndigital.mejorvejez.catalogos.TipoCatalogo;
+import cl.adndigital.mejorvejez.comun.CargaUnica;
 import cl.adndigital.mejorvejez.comun.TextoAcotado;
 import cl.adndigital.mejorvejez.grupos.RepositorioIntegranteGrupo;
 import cl.adndigital.mejorvejez.planificacion.CatalogoDiasSemana;
@@ -66,9 +67,9 @@ public class CreadorTareas {
      * Descripción de cada unidad de dosis por id, cargada en el primer uso:
      * el catálogo lo siembra {@code V2__catalogos.sql} y no cambia en
      * caliente (misma premisa y carga idempotente que {@code
-     * CatalogoDiasSemana}).
+     * CatalogoDiasSemana}), publicada de forma segura con {@link CargaUnica}.
      */
-    private volatile Map<Long, String> unidadesDosis;
+    private final CargaUnica<Map<Long, String>> unidadesDosis = new CargaUnica<>(this::cargarUnidadesDosis);
 
     public CreadorTareas(RepositorioOcurrenciaPlanificada repositorioOcurrencias,
             RepositorioTareaCuidado repositorioTareas, RepositorioAsignacionTarea repositorioAsignaciones,
@@ -373,13 +374,12 @@ public class CreadorTareas {
     }
 
     private Map<Long, String> unidadesDosis() {
-        Map<Long, String> cargadas = unidadesDosis;
-        if (cargadas == null) {
-            cargadas = servicioCatalogos.listarOpciones(TipoCatalogo.UNIDAD_DOSIS).stream()
-                    .collect(Collectors.toUnmodifiableMap(RespuestaOpcion::idOpcion, RespuestaOpcion::descripcion));
-            unidadesDosis = cargadas;
-        }
-        return cargadas;
+        return unidadesDosis.obtener();
+    }
+
+    private Map<Long, String> cargarUnidadesDosis() {
+        return servicioCatalogos.listarOpciones(TipoCatalogo.UNIDAD_DOSIS).stream()
+                .collect(Collectors.toUnmodifiableMap(RespuestaOpcion::idOpcion, RespuestaOpcion::descripcion));
     }
 
     private long estadoOcurrencia(String codigo) {

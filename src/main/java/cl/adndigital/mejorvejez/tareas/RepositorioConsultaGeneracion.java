@@ -28,6 +28,15 @@ class RepositorioConsultaGeneracion {
             + "AND p.VIGENTE_DESDE <= :hasta AND (p.VIGENTE_HASTA IS NULL OR p.VIGENTE_HASTA >= :desde) "
             + "AND EXISTS (SELECT 1 FROM DETALLE_PLAN d WHERE d.ID_PLAN = p.ID_PLAN AND d.ID_ESTADO = :detalleActivo)";
 
+    /**
+     * Las dos únicas variantes de la consulta, como constantes de compilación
+     * (sin grupo = corrida programada; con grupo = pruebas). Así el SQL que
+     * llega a JDBC nunca se arma en tiempo de ejecución (Sonar java:S2077).
+     */
+    private static final String PLANES_CANDIDATOS_TODOS = PLANES_CANDIDATOS + " ORDER BY p.ID_PLAN";
+    private static final String PLANES_CANDIDATOS_DEL_GRUPO = PLANES_CANDIDATOS
+            + " AND p.ID_GRUPO = :idGrupo ORDER BY p.ID_PLAN";
+
     private final NamedParameterJdbcTemplate jdbc;
     private final ServicioCatalogos servicioCatalogos;
 
@@ -51,12 +60,11 @@ class RepositorioConsultaGeneracion {
                 .addValue("detalleActivo", activo("DETALLE_PLAN"))
                 .addValue("desde", desde)
                 .addValue("hasta", hasta);
-        String sql = PLANES_CANDIDATOS;
-        if (idGrupo != null) {
-            sql += " AND p.ID_GRUPO = :idGrupo";
-            parametros.addValue("idGrupo", idGrupo);
+        if (idGrupo == null) {
+            return jdbc.queryForList(PLANES_CANDIDATOS_TODOS, parametros, Long.class);
         }
-        return jdbc.queryForList(sql + " ORDER BY p.ID_PLAN", parametros, Long.class);
+        parametros.addValue("idGrupo", idGrupo);
+        return jdbc.queryForList(PLANES_CANDIDATOS_DEL_GRUPO, parametros, Long.class);
     }
 
     /**

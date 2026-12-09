@@ -199,8 +199,13 @@ public class ServicioUsuarioActual {
 
     private Jwt jwtActual() {
         Authentication autenticacion = SecurityContextHolder.getContext().getAuthentication();
-        if (autenticacion == null || !(autenticacion.getPrincipal() instanceof Jwt jwt)
-                || jwt.getSubject() == null || jwt.getSubject().isBlank()) {
+        if (autenticacion == null || !(autenticacion.getPrincipal() instanceof Jwt jwt)) {
+            throw new ExcepcionNoAutenticado(ExcepcionNoAutenticado.MENSAJE_SESION_INVALIDA);
+        }
+        // El sujeto se lee una sola vez: validar un valor y usar otra lectura
+        // del mismo getter es lo que Sonar (java:S2259) marca como posible NPE.
+        String sujeto = jwt.getSubject();
+        if (sujeto == null || sujeto.isBlank()) {
             throw new ExcepcionNoAutenticado(ExcepcionNoAutenticado.MENSAJE_SESION_INVALIDA);
         }
         return jwt;

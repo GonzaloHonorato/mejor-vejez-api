@@ -450,9 +450,16 @@ class ServicioReservaIntentosTest {
         fixturaAlertas.crearIntentoConFecha(e.idAlerta, idResponsable, CodigosNotificaciones.CANAL_CORREO, 1,
                 CodigosAlertas.ESTADO_ENVIO_PENDIENTE, AHORA.minusMinutes(5));
 
+        // Control: una alerta sin intentos sí es elegible. Así la lista nunca está vacía y el
+        // doesNotContain no puede pasar en falso con una consulta que no devuelve nada.
+        Escenario control = escenario(false);
+        fixturaAlertas.cambiarFechaDeteccion(control.idAlerta, AHORA.minusHours(1));
+        fixturaTareas.crearAsignacion(control.idTarea, control.idGrupo, usuarioAlto(control.idGrupo),
+                control.idCoordinador);
+
         List<Long> ids = servicio.enviosPendientes(desde);
 
-        assertThat(ids).doesNotContain(e.idAlerta);
+        assertThat(ids).isNotEmpty().contains(control.idAlerta).doesNotContain(e.idAlerta);
     }
 
     // ------------------------------------------------------------------

@@ -332,7 +332,7 @@ public class ServicioInternoReportes {
         if (fecha == null) {
             throw new ExcepcionSolicitudInvalida(MENSAJE_INICIO_REQUERIDO);
         }
-        if (fecha.getDayOfWeek() != DayOfWeek.MONDAY) {
+        if (!DayOfWeek.MONDAY.equals(fecha.getDayOfWeek())) {
             throw new ExcepcionSolicitudInvalida(MENSAJE_INICIO_NO_LUNES);
         }
     }

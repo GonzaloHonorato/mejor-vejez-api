@@ -169,6 +169,23 @@ public class ServicioIntegrantes {
      */
     @Transactional
     public RespuestaIntegrante incorporar(long idGrupo, String email, long idRol) {
+        return incorporarEnTransaccionActual(idGrupo, email, idRol);
+    }
+
+    /**
+     * Cuerpo de {@link #incorporar(long, String, long)}, sin anotación propia:
+     * debe ejecutarse SIEMPRE dentro de una transacción ya abierta, porque
+     * {@link #bloquearGrupo(long)} usa {@code SELECT ... FOR UPDATE}. La
+     * abren {@link #incorporar} (vía {@code @Transactional}) o, en {@link
+     * #crearIntegrante}, la transacción {@code REQUIRES_NEW} con la que
+     * {@link ServicioAltaCuentas} ejecuta la acción adicional del alta.
+     *
+     * <p>Existe para que {@code crearIntegrante} no llame a un método
+     * {@code @Transactional} de esta misma clase: esa autollamada no pasa por
+     * el proxy de Spring, así que su anotación no se aplicaría (regla Sonar
+     * java:S2229) y el comportamiento real quedaría oculto.
+     */
+    private RespuestaIntegrante incorporarEnTransaccionActual(long idGrupo, String email, long idRol) {
         bloquearGrupo(idGrupo);
         ContextoGrupo contexto = servicioAutorizacion.exigirCoordinador(idGrupo);
 
@@ -233,7 +250,8 @@ public class ServicioIntegrantes {
         AtomicReference<RespuestaIntegrante> incorporado = new AtomicReference<>();
         AltaCuenta alta = new AltaCuenta(nombre, email, null, OrigenCuenta.COORDINADOR,
                 contexto.usuario().getIdUsuario(), null, true,
-                usuarioNuevo -> incorporado.set(incorporar(idGrupo, usuarioNuevo.getEmail(), idRol)));
+                usuarioNuevo -> incorporado.set(
+                        incorporarEnTransaccionActual(idGrupo, usuarioNuevo.getEmail(), idRol)));
 
         CuentaCreada cuentaCreada = servicioAltaCuentas.crear(alta);
         return new RespuestaIntegranteCreado(incorporado.get(), cuentaCreada.claveTemporal(),

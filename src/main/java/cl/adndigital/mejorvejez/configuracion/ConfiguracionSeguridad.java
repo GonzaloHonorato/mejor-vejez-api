@@ -60,7 +60,11 @@ public class ConfiguracionSeguridad {
         ClaveServicio claveServicio = new ClaveServicio(claveServicioConfigurada);
         http
             .securityMatcher("/api/interno/**")
-            .csrf(csrf -> csrf.disable())
+            // CSRF desactivado a propósito (Sonar java:S4502, revisado): las rutas
+            // internas las llaman solo los microservicios, con la cabecera de la
+            // clave de servicio; no hay sesión ni cookies que un navegador pueda
+            // enviar solo, así que no existe el ataque CSRF que el token evitaría.
+            .csrf(csrf -> csrf.disable()) // NOSONAR java:S4502 justificado arriba
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
             .formLogin(form -> form.disable())
@@ -77,7 +81,13 @@ public class ConfiguracionSeguridad {
                                                    ManejadorErroresSeguridad manejadorErroresSeguridad) throws Exception {
         http
             .cors(cors -> cors.configurationSource(corsConfigurationSource))
-            .csrf(csrf -> csrf.disable())
+            // CSRF desactivado a propósito (Sonar java:S4502, revisado): la API es
+            // STATELESS y autentica SOLO con el JWT de Firebase en la cabecera
+            // Authorization: Bearer (nunca con cookies ni sesión). El navegador no
+            // adjunta esa cabecera por su cuenta en una petición de otro sitio, así
+            // que no hay credencial ambiental que un ataque CSRF pueda aprovechar.
+            // Si algún día se autentica con cookies, hay que reactivar CSRF.
+            .csrf(csrf -> csrf.disable()) // NOSONAR java:S4502 justificado arriba
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()

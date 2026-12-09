@@ -9,6 +9,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
+import cl.adndigital.mejorvejez.comun.CargaUnica;
 import cl.adndigital.mejorvejez.comun.ExcepcionReglaNegocio;
 
 /**
@@ -35,9 +36,9 @@ import cl.adndigital.mejorvejez.comun.ExcepcionReglaNegocio;
  * <p>La caché de estados usa {@link ConcurrentHashMap#computeIfAbsent}, que
  * es atómico por clave, así que varios hilos resolviendo el mismo dominio (o
  * dominios distintos) en paralelo no corrompen el mapa ni cargan el mismo
- * dominio dos veces. La de opciones es una carga idempotente publicada con
- * {@code volatile} (si dos hilos la cargan a la vez, ambos obtienen el mismo
- * contenido).
+ * dominio dos veces. La de opciones es una carga idempotente e inmutable
+ * publicada con {@link CargaUnica} (si dos hilos la cargan a la vez, ambos
+ * terminan usando la misma instancia).
  */
 @Service
 public class ServicioCatalogos {
@@ -45,7 +46,7 @@ public class ServicioCatalogos {
     private final RepositorioCatalogoEstado repositorioEstado;
     private final RepositorioOpcionCatalogo repositorioOpcion;
     private final Map<String, DominioEstados> cacheEstados = new ConcurrentHashMap<>();
-    private volatile Map<Long, OpcionEnCache> cacheOpciones;
+    private final CargaUnica<Map<Long, OpcionEnCache>> cacheOpciones = new CargaUnica<>(this::cargarOpciones);
 
     /** Un estado del catálogo tal como quedó en la caché. */
     private record EstadoEnCache(long idEstado, String codigo, String descripcion, Integer orden, boolean activo) {
@@ -171,15 +172,14 @@ public class ServicioCatalogos {
     }
 
     private Map<Long, OpcionEnCache> opciones() {
-        Map<Long, OpcionEnCache> cargadas = cacheOpciones;
-        if (cargadas == null) {
-            cargadas = repositorioOpcion.findAll().stream()
-                    .map(opcion -> new OpcionEnCache(opcion.getIdOpcion(), opcion.getTipoCatalogo(),
-                            opcion.getCodigo(), opcion.getDescripcion(), opcion.getOrden()))
-                    .collect(Collectors.toUnmodifiableMap(OpcionEnCache::idOpcion, Function.identity()));
-            cacheOpciones = cargadas;
-        }
-        return cargadas;
+        return cacheOpciones.obtener();
+    }
+
+    private Map<Long, OpcionEnCache> cargarOpciones() {
+        return repositorioOpcion.findAll().stream()
+                .map(opcion -> new OpcionEnCache(opcion.getIdOpcion(), opcion.getTipoCatalogo(),
+                        opcion.getCodigo(), opcion.getDescripcion(), opcion.getOrden()))
+                .collect(Collectors.toUnmodifiableMap(OpcionEnCache::idOpcion, Function.identity()));
     }
 
     private String claveDominio(String tabla, String campo) {

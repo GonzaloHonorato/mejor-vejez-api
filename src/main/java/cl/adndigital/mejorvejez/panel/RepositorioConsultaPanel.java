@@ -34,6 +34,13 @@ import cl.adndigital.mejorvejez.tareas.CodigosTareas;
  * "preventivas" de la Fase 6), resueltas en {@link #clausulaOrden} con un
  * {@code switch} fijo; nunca se concatena en el SQL un texto que venga de
  * afuera.
+ *
+ * <p><b>Sonar java:S2077 (revisado, falso positivo).</b> El SQL se arma en
+ * tiempo de ejecución solo para agregar las condiciones opcionales ({@code
+ * idAdulto}, {@code revisadasDesde}) y elegir una de las dos ordenaciones
+ * fijas, pero TODO el texto proviene de literales de esta clase; los valores
+ * viajan siempre como parámetros nombrados enlazados por JDBC. Por eso cada
+ * llamada a JDBC con SQL armado lleva {@code NOSONAR}.
  */
 @Repository
 class RepositorioConsultaPanel {
@@ -62,10 +69,9 @@ class RepositorioConsultaPanel {
                 .addValue("desde", desde)
                 .addValue("hasta", hasta);
         String condicion = condicionGrupoYAdulto(parametros, idGrupo, idAdulto);
-        List<Map<String, Object>> filas = jdbc.queryForList(
-                "SELECT ID_ESTADO, COUNT(*) AS CANTIDAD FROM TAREA_CUIDADO WHERE " + condicion
-                        + " AND FECHA_HORARIO >= :desde AND FECHA_HORARIO < :hasta GROUP BY ID_ESTADO",
-                parametros);
+        String sql = "SELECT ID_ESTADO, COUNT(*) AS CANTIDAD FROM TAREA_CUIDADO WHERE " + condicion
+                + " AND FECHA_HORARIO >= :desde AND FECHA_HORARIO < :hasta GROUP BY ID_ESTADO";
+        List<Map<String, Object>> filas = jdbc.queryForList(sql, parametros); // NOSONAR java:S2077: solo fragmentos fijos; valores enlazados
         return filas.stream().collect(Collectors.toMap(fila -> ((Number) fila.get("ID_ESTADO")).longValue(),
                 fila -> ((Number) fila.get("CANTIDAD")).intValue()));
     }
@@ -80,18 +86,17 @@ class RepositorioConsultaPanel {
         MapSqlParameterSource parametros = new MapSqlParameterSource();
         String condicion = condicionAtrasadas(parametros, idGrupo, idAdulto, desde, ahora);
         parametros.addValue("limite", limite);
-        return jdbc.queryForList(
-                "SELECT ID_TAREA FROM TAREA_CUIDADO WHERE " + condicion
-                        + " ORDER BY FECHA_HORARIO, ID_TAREA FETCH FIRST :limite ROWS ONLY",
-                parametros, Long.class);
+        String sql = "SELECT ID_TAREA FROM TAREA_CUIDADO WHERE " + condicion
+                + " ORDER BY FECHA_HORARIO, ID_TAREA FETCH FIRST :limite ROWS ONLY";
+        return jdbc.queryForList(sql, parametros, Long.class); // NOSONAR java:S2077: solo fragmentos fijos; valores enlazados
     }
 
     /** Cantidad total de tareas atrasadas (regla 2), sin límite de lista. */
     int contarAtrasadas(long idGrupo, Long idAdulto, OffsetDateTime desde, OffsetDateTime ahora) {
         MapSqlParameterSource parametros = new MapSqlParameterSource();
         String condicion = condicionAtrasadas(parametros, idGrupo, idAdulto, desde, ahora);
-        Integer cantidad = jdbc.queryForObject("SELECT COUNT(*) FROM TAREA_CUIDADO WHERE " + condicion, parametros,
-                Integer.class);
+        String sql = "SELECT COUNT(*) FROM TAREA_CUIDADO WHERE " + condicion;
+        Integer cantidad = jdbc.queryForObject(sql, parametros, Integer.class); // NOSONAR java:S2077: solo fragmentos fijos; valores enlazados
         return cantidad == null ? 0 : cantidad;
     }
 
@@ -118,13 +123,12 @@ class RepositorioConsultaPanel {
                 .addValue("pendiente", estadoTarea(CodigosTareas.ESTADO_TAREA_PENDIENTE))
                 .addValue("enCurso", estadoTarea(CodigosTareas.ESTADO_TAREA_EN_CURSO));
         String condicion = condicionGrupoYAdulto(parametros, idGrupo, idAdulto);
-        return jdbc.queryForList(
-                "SELECT ID_TAREA FROM TAREA_CUIDADO WHERE " + condicion
-                        + " AND TIPO_TAREA IN (:tipos) AND ID_ESTADO IN (:pendiente, :enCurso) "
-                        + "AND FECHA_HORARIO + NUMTODSINTERVAL(MINUTOS_TOLERANCIA, 'MINUTE') >= :ahora "
-                        + "AND FECHA_HORARIO < :hasta "
-                        + "ORDER BY FECHA_HORARIO, ID_TAREA FETCH FIRST :limite ROWS ONLY",
-                parametros, Long.class);
+        String sql = "SELECT ID_TAREA FROM TAREA_CUIDADO WHERE " + condicion
+                + " AND TIPO_TAREA IN (:tipos) AND ID_ESTADO IN (:pendiente, :enCurso) "
+                + "AND FECHA_HORARIO + NUMTODSINTERVAL(MINUTOS_TOLERANCIA, 'MINUTE') >= :ahora "
+                + "AND FECHA_HORARIO < :hasta "
+                + "ORDER BY FECHA_HORARIO, ID_TAREA FETCH FIRST :limite ROWS ONLY";
+        return jdbc.queryForList(sql, parametros, Long.class); // NOSONAR java:S2077: solo fragmentos fijos; valores enlazados
     }
 
     /**
@@ -141,8 +145,8 @@ class RepositorioConsultaPanel {
         String condicion = condicionGrupoYAdulto(parametros, idGrupo, idAdulto)
                 + " AND TIPO_ALERTA IN (:tipos) AND ID_ESTADO = :idEstado"
                 + condicionRevisadasDesde(parametros, revisadasDesde);
-        Integer cantidad = jdbc.queryForObject("SELECT COUNT(*) FROM ALERTA_CUIDADO WHERE " + condicion, parametros,
-                Integer.class);
+        String sql = "SELECT COUNT(*) FROM ALERTA_CUIDADO WHERE " + condicion;
+        Integer cantidad = jdbc.queryForObject(sql, parametros, Integer.class); // NOSONAR java:S2077: solo fragmentos fijos; valores enlazados
         return cantidad == null ? 0 : cantidad;
     }
 
@@ -158,11 +162,10 @@ class RepositorioConsultaPanel {
                 .addValue("idEstado", idEstado)
                 .addValue("limite", limite);
         String condicion = condicionGrupoYAdulto(parametros, idGrupo, idAdulto);
-        return jdbc.queryForList(
-                "SELECT ID_ALERTA FROM ALERTA_CUIDADO WHERE " + condicion
-                        + " AND TIPO_ALERTA IN (:tipos) AND ID_ESTADO = :idEstado "
-                        + "ORDER BY " + clausulaOrden(orden) + " FETCH FIRST :limite ROWS ONLY",
-                parametros, Long.class);
+        String sql = "SELECT ID_ALERTA FROM ALERTA_CUIDADO WHERE " + condicion
+                + " AND TIPO_ALERTA IN (:tipos) AND ID_ESTADO = :idEstado "
+                + "ORDER BY " + clausulaOrden(orden) + " FETCH FIRST :limite ROWS ONLY";
+        return jdbc.queryForList(sql, parametros, Long.class); // NOSONAR java:S2077: solo fragmentos fijos; valores enlazados
     }
 
     /**

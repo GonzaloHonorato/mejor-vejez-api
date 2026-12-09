@@ -27,6 +27,12 @@ import cl.adndigital.mejorvejez.comun.ZonaNegocio;
  * {@code FALLO} | {@code RECHAZADA}) antes de llegar aquí; acá solo se
  * resuelve a su id con {@link ServicioCatalogos}, nunca como literal en el
  * SQL.
+ *
+ * <p><b>Sonar java:S2077 (revisado, falso positivo).</b> El SQL se arma en
+ * tiempo de ejecución solo porque cada filtro es opcional, pero TODO el
+ * texto proviene de constantes y literales de esta clase; los valores del
+ * usuario viajan siempre como parámetros nombrados enlazados por JDBC, nunca
+ * dentro del texto. Por eso las dos llamadas a JDBC llevan {@code NOSONAR}.
  */
 @Repository
 class RepositorioConsultaAuditoria {
@@ -67,7 +73,8 @@ class RepositorioConsultaAuditoria {
     long contar(Long idGrupoFijo, FiltroConsultaAuditoria filtro) {
         MapSqlParameterSource parametros = new MapSqlParameterSource();
         String condicion = condiciones(parametros, idGrupoFijo, filtro);
-        Long total = jdbc.queryForObject("SELECT COUNT(*) " + DESDE_Y_JOINS + condicion, parametros, Long.class);
+        String sql = "SELECT COUNT(*) " + DESDE_Y_JOINS + condicion;
+        Long total = jdbc.queryForObject(sql, parametros, Long.class); // NOSONAR java:S2077: solo fragmentos fijos; valores enlazados
         return total == null ? 0 : total;
     }
 
@@ -84,7 +91,7 @@ class RepositorioConsultaAuditoria {
         String sql = "SELECT " + COLUMNAS + " " + DESDE_Y_JOINS + condicion
                 + " ORDER BY e.FECHA_EVENTO DESC, e.ID_EVENTO_AUDITORIA DESC "
                 + "OFFSET :desplazamiento ROWS FETCH NEXT :tamano ROWS ONLY";
-        return jdbc.query(sql, parametros, MAPEADOR_FILA);
+        return jdbc.query(sql, parametros, MAPEADOR_FILA); // NOSONAR java:S2077: solo fragmentos fijos; valores enlazados
     }
 
     /**
