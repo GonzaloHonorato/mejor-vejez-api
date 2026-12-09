@@ -12,8 +12,6 @@ import cl.adndigital.mejorvejez.comun.ExcepcionAccesoDenegado;
 import cl.adndigital.mejorvejez.comun.ExcepcionNoEncontrado;
 import cl.adndigital.mejorvejez.grupos.GrupoFamiliar;
 import cl.adndigital.mejorvejez.grupos.RepositorioGrupoFamiliar;
-import cl.adndigital.mejorvejez.grupos.RepositorioIntegranteGrupo;
-import cl.adndigital.mejorvejez.grupos.RepositorioRolGrupo;
 import cl.adndigital.mejorvejez.grupos.RolGrupo;
 import cl.adndigital.mejorvejez.usuarios.Usuario;
 
@@ -45,19 +43,14 @@ public class ServicioAutorizacion {
 
     private final ServicioUsuarioActual servicioUsuarioActual;
     private final RepositorioGrupoFamiliar repositorioGrupo;
-    private final RepositorioIntegranteGrupo repositorioIntegrante;
-    private final RepositorioRolGrupo repositorioRol;
     private final ServicioCatalogos servicioCatalogos;
     private final ServicioAuditoria servicioAuditoria;
 
     public ServicioAutorizacion(ServicioUsuarioActual servicioUsuarioActual,
-            RepositorioGrupoFamiliar repositorioGrupo, RepositorioIntegranteGrupo repositorioIntegrante,
-            RepositorioRolGrupo repositorioRol, ServicioCatalogos servicioCatalogos,
+            RepositorioGrupoFamiliar repositorioGrupo, ServicioCatalogos servicioCatalogos,
             ServicioAuditoria servicioAuditoria) {
         this.servicioUsuarioActual = servicioUsuarioActual;
         this.repositorioGrupo = repositorioGrupo;
-        this.repositorioIntegrante = repositorioIntegrante;
-        this.repositorioRol = repositorioRol;
         this.servicioCatalogos = servicioCatalogos;
         this.servicioAuditoria = servicioAuditoria;
     }
@@ -112,17 +105,19 @@ public class ServicioAutorizacion {
         return usuario;
     }
 
-    /** Usuario, grupo y rol de su membresía ACTIVA (o {@code null} si no la tiene). */
+    /**
+     * Usuario, grupo y rol de su membresía ACTIVA (o {@code null} si no la
+     * tiene). Grupo, membresía y rol salen de una sola consulta ({@link
+     * RepositorioGrupoFamiliar#buscarConRolDeUsuario}).
+     */
     private ContextoGrupo resolver(long idGrupo) {
         Usuario usuario = servicioUsuarioActual.obtener();
-        GrupoFamiliar grupo = repositorioGrupo.findById(idGrupo)
-                .orElseThrow(() -> new ExcepcionNoEncontrado("El grupo no existe"));
         long idActivo = servicioCatalogos.idEstado("INTEGRANTE_GRUPO", "ESTADO", "ACTIVO");
-        String rol = repositorioIntegrante.findByIdGrupoAndIdUsuario(idGrupo, usuario.getIdUsuario())
-                .filter(integrante -> integrante.getIdEstado() == idActivo)
-                .flatMap(integrante -> repositorioRol.findById(integrante.getIdRol()))
-                .map(RolGrupo::getNombreRol)
-                .orElse(null);
+        Object[] fila = repositorioGrupo.buscarConRolDeUsuario(idGrupo, usuario.getIdUsuario(), idActivo).stream()
+                .findFirst()
+                .orElseThrow(() -> new ExcepcionNoEncontrado("El grupo no existe"));
+        GrupoFamiliar grupo = (GrupoFamiliar) fila[0];
+        String rol = (String) fila[1];
         return new ContextoGrupo(usuario, grupo, rol, Boolean.TRUE.equals(usuario.getEsAdministrador()));
     }
 

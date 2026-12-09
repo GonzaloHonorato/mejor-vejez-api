@@ -24,4 +24,22 @@ public interface RepositorioGrupoFamiliar extends JpaRepository<GrupoFamiliar, L
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT g FROM GrupoFamiliar g WHERE g.idGrupo = :idGrupo")
     Optional<GrupoFamiliar> bloquearPorId(@Param("idGrupo") long idGrupo);
+
+    /**
+     * El grupo y el nombre del rol de la membresía de {@code idUsuario} en
+     * él si está en {@code idEstadoIntegrante} (normalmente {@code ACTIVO}):
+     * una fila {@code [GrupoFamiliar, String]}, con el rol {@code null} si no
+     * tiene esa membresía; ninguna fila si el grupo no existe. Una sola
+     * consulta en vez de tres (grupo, integrante y rol): la usa {@code
+     * seguridad.ServicioAutorizacion} en cada petición de un grupo, y en
+     * producción cada viaje a la base cuesta ~230 ms. {@code
+     * UQ_INTEGRANTE_GRUPO} (grupo, usuario) garantiza a lo sumo una membresía.
+     */
+    @Query("SELECT g, r.nombreRol FROM GrupoFamiliar g "
+            + "LEFT JOIN IntegranteGrupo i ON i.idGrupo = g.idGrupo AND i.idUsuario = :idUsuario "
+            + "AND i.idEstado = :idEstadoIntegrante "
+            + "LEFT JOIN RolGrupo r ON r.idRol = i.idRol "
+            + "WHERE g.idGrupo = :idGrupo")
+    List<Object[]> buscarConRolDeUsuario(@Param("idGrupo") long idGrupo, @Param("idUsuario") long idUsuario,
+            @Param("idEstadoIntegrante") long idEstadoIntegrante);
 }
